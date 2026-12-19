@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Yatra – Tourism Chatbot</title>
+<style>
+:root{--sea:#0b4f5c;--sun:#ffc43d;--bg:#eef6f6;--card:#fff;--ink:#132a30}
+*{box-sizing:border-box;margin:0}
+body{font:16px/1.55 "Trebuchet MS","Segoe UI",sans-serif;background:var(--bg);color:var(--ink);height:100vh;display:flex}
+aside{width:260px;background:var(--sea);color:#fff;padding:24px;display:flex;flex-direction:column;gap:10px}
+h1{font:700 2rem Georgia,serif}
+aside p{opacity:.85;margin-bottom:14px}
+button{font:inherit;cursor:pointer;border:0;border-radius:8px;padding:10px 14px}
+button:focus-visible,input:focus-visible{outline:3px solid var(--sun)}
+aside button{background:#ffffff1c;color:#fff;text-align:left}
+aside button:hover{background:#ffffff33}
+#clear{margin-top:auto}
+main{flex:1;display:flex;flex-direction:column;min-width:0}
+header{padding:14px 24px;background:var(--card);border-bottom:4px solid var(--sun);display:flex;justify-content:space-between;gap:12px}
+#chat{flex:1;overflow-y:auto;padding:24px;display:flex;flex-direction:column;gap:14px}
+.msg{max-width:min(680px,90%);padding:12px 16px;border-radius:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.bot{background:var(--card);align-self:flex-start;border-bottom-left-radius:2px}
+.user{background:var(--sea);color:#fff;align-self:flex-end;border-bottom-right-radius:2px}
+.bar{display:flex;gap:10px;padding:16px 24px;background:var(--card)}
+input{flex:1;min-width:0;font:inherit;padding:12px 16px;border:2px solid #c5dcdd;border-radius:8px}
+#send{background:var(--sun);color:var(--ink);font-weight:700}
+#send:disabled{opacity:.5}
+@media(max-width:700px){aside{display:none}}
+</style>
+</head>
+<body>
+<aside>
+  <h1>Yatra</h1>
+  <p>Your tourism guide</p>
+  <button class="q">Best places to visit in India</button>
+  <button class="q">Plan a 3-day trip to Goa</button>
+  <button class="q">Things to see in Mysuru</button>
+  <button class="q">Budget travel tips</button>
+  <button class="q">Packing list for a hill station</button>
+  <button id="clear">Clear chat</button>
+</aside>
+<main>
+  <header><strong>Tourism Assistant</strong><span id="mode">Checking…</span></header>
+  <div id="chat" aria-live="polite"></div>
+  <div class="bar">
+    <input id="text" placeholder="Ask about places, trips, food or budgets" aria-label="Your question">
+    <button id="send">Send</button>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const SYSTEM = "You are Yatra, a friendly tourism assistant. Answer only travel and tourism questions (places, itineraries, food, culture, budgets, safety). Politely decline other topics. Keep answers short, in plain text without markdown. Say that prices and timings should be checked before travel.";
+
+// Built-in answers, used when no server API key is set or the server cannot reach Gemini
+const OFFLINE = [
+  [/goa/i, "3 days in Goa\nDay 1: Calangute and Baga beaches, Fort Aguada.\nDay 2: Old Goa churches and a spice plantation.\nDay 3: Palolem beach in South Goa.\nBest season: November to February."],
+  [/mysu?r/i, "Mysuru highlights: Mysore Palace, Chamundi Hills, Brindavan Gardens, Devaraja Market and the zoo. Try Mysore pak. Dasara is the most famous time to visit."],
+  [/budget|cheap|cost/i, "Budget tips: travel off-season, book trains early, stay in hostels or homestays, eat local food and use public transport."],
+  [/pack|hill/i, "Hill station packing: warm layers, rain jacket, sturdy shoes, medicines, sunscreen, power bank and ID proof."],
+  [/kerala/i, "Kerala: Munnar tea gardens, Alleppey houseboats, Kochi's old town and Varkala beach. Best from September to March."],
+  [/india|best place|visit/i, "Popular places in India: Agra (Taj Mahal), Jaipur, Kerala backwaters, Goa, Varanasi, Ladakh and Hampi."],
+  [/^(hi|hello|hey)\b/i, "Hello! Where would you like to travel?"]
+];
+const offline = q => (OFFLINE.find(([r]) => r.test(q)) || [0, "In offline mode I can talk about Goa, Mysuru, Kerala, places in India, budget tips and packing."])[1];
+
+let history = [], session = 0, online = false;
+
+async function checkStatus() {
+  try {
+    const res = await fetch("/api/status");
+    const data = await res.json();
+    online = !!data.online;
+  } catch (e) {
+    online = false;
+  }
+  $("mode").textContent = online ? "AI mode" : "Offline demo mode";
+}
+
+function add(text, who) {
+  const d = document.createElement("div");
+  d.className = "msg " + who;
+  d.textContent = text;
+  $("chat").appendChild(d);
+  $("chat").scrollTop = $("chat").scrollHeight;
+  return d;
+}
+
+async function askAI() {
+  const res = await fetch("/api/chat", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({system: SYSTEM, history})
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error?.message || data.error || res.status);
+  const reply = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || "").join("");
+  if (!reply) throw new Error("Empty reply");
+  return reply;
+}
+
+async function send(q) {
+  q = q.trim();
+  if (!q || $("send").disabled) return;
+  const mine = session;
+  add(q, "user");
+  $("text").value = "";
+  $("send").disabled = true;
+  const box = add("Typing…", "bot");
+  history.push({role: "user", parts: [{text: q}]});
+  let reply;
+  try {
+    reply = online ? await askAI() : offline(q);
+    if (mine === session) history.push({role: "model", parts: [{text: reply}]});
+  } catch (e) {
+    if (mine === session) history.pop();
+    reply = "Could not reach the AI (" + e.message + ").\n\nOffline answer:\n" + offline(q);
+  }
+  box.textContent = reply;
+  $("send").disabled = false;
+  $("chat").scrollTop = $("chat").scrollHeight;
+}
+
+function reset() {
+  session++;
+  history = [];
+  $("chat").textContent = "";
+  add("Namaste! I am Yatra. Ask me about destinations, itineraries or travel tips.", "bot");
+}
+
+$("send").onclick = () => send($("text").value);
+$("text").onkeydown = e => { if (e.key === "Enter") send(e.target.value); };
+document.querySelectorAll(".q").forEach(b => b.onclick = () => send(b.textContent));
+$("clear").onclick = reset;
+reset();
+checkStatus();
+</script>
+</body>
+</html>
